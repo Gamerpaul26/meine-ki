@@ -1,0 +1,87 @@
+name: Android APK bauen
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  GODOT: "4.7.2"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Code holen
+        uses: actions/checkout@v4
+
+      - name: Spiel auspacken
+        run: |
+          mkdir -p ~/spiel
+          for z in *.zip; do unzip -o -q "$z" -d ~/spiel; done
+          test -f ~/spiel/project.godot || { echo "project.godot fehlt. Liegen die ZIP-Dateien ganz oben im Repo?"; ls -R; exit 1; }
+
+      - name: Java einrichten
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Immer denselben Schlüssel verwenden
+        run: |
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -keystore debug.keystore -storetype PKCS12 -storepass android -keypass android \
+              -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -f debug.keystore
+            git commit -m "Schluessel fuer Updates anlegen"
+            git push
+          fi
+          cp debug.keystore ~/debug.keystore
+
+      - name: Godot aus dem Zwischenspeicher
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: ~/godot
+          key: godot-${{ env.GODOT }}-v1
+
+      - name: Godot herunterladen
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          B="https://github.com/godotengine/godot/releases/download/${GODOT}-stable/Godot_v${GODOT}-stable"
+          mkdir -p ~/godot && cd ~/godot
+          curl -fsSL --retry 4 -o g.zip "${B}_linux.x86_64.zip"
+          unzip -q g.zip && rm g.zip && mv Godot_v* godot && chmod +x godot
+          curl -fsSL --retry 4 -o t.tpz "${B}_export_templates.tpz"
+          unzip -q -j t.tpz templates/android_release.apk templates/version.txt && rm t.tpz
+
+      - name: APK bauen
+        env:
+          GODOT_ANDROID_KEYSTORE_RELEASE_USER: androiddebugkey
+          GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD: android
+        run: |
+          export GODOT_ANDROID_KEYSTORE_RELEASE_PATH="$HOME/debug.keystore"
+          V="$HOME/.local/share/godot/export_templates/${GODOT}.stable"
+          mkdir -p "$V" ~/.config/godot ~/apk
+          cp ~/godot/android_release.apk ~/godot/version.txt "$V/"
+          printf '[gd_resource type="EditorSettings" format=3]\n\n[resource]\nexport/android/java_sdk_path = "%s"\nexport/android/android_sdk_path = "%s"\n' \
+            "$JAVA_HOME" "$ANDROID_HOME" > ~/.config/godot/editor_settings-${GODOT%.*}.tres
+          cd ~/spiel
+          ~/godot/godot --headless --path . --import
+          ~/godot/godot --headless --path . --export-release Android ~/apk/Serverfieber.apk
+          ls -la ~/apk
+          S=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          "$S/apksigner" verify --print-certs ~/apk/Serverfieber.apk
+
+      - name: APK hochladen
+        uses: actions/upload-artifact@v4
+        with:
+          name: Serverfieber-APK
+          path: ~/apk/Serverfieber.apk
+          retention-days: 30
