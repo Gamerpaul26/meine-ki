@@ -8,6 +8,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: apk-bauen
+  cancel-in-progress: true
+
 env:
   GODOT: "4.7.2"
 
@@ -85,3 +89,19 @@ jobs:
           name: Serverfieber-APK
           path: ~/apk/Serverfieber.apk
           retention-days: 30
+
+      - name: Release mit der APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VER=$(grep -m1 '^version/name=' ~/spiel/export_presets.cfg | cut -d'"' -f2)
+          test -n "$VER" || { echo "Versionsnummer nicht gefunden"; exit 1; }
+          cp ~/apk/Serverfieber.apk ~/apk/Meine-KI.apk
+          if gh release view "v$VER" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release v$VER gibt es schon, APK wird ersetzt"
+            gh release upload "v$VER" ~/apk/Meine-KI.apk --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "v$VER" ~/apk/Meine-KI.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
+              --title "Meine KI $VER für Android" \
+              --notes "Meine KI für Android, Version $VER. Meine-KI.apk herunterladen und öffnen. Falls nötig das Installieren aus unbekannten Quellen erlauben."
+          fi
